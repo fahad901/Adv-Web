@@ -1,142 +1,80 @@
 # Gridline Arcade
 
-**Advanced Web Development – Project Part 3**
-A PHP + MySQL arcade website with three browser games, user accounts, an admin dashboard, session control and cookies.
-
-> Part 2 (the standalone HTML/Python demo) is kept in the [`part2/`](part2/README.md) folder. This README describes the Part 3 PHP/MySQL application in the repository root.
-
----
+Gridline Arcade is an Advanced Web Development course project with 12 browser games. Players can browse the catalogue, create an account, mark favourites, track scores, and view leaderboards. Signed-in players can save progress in the three adventure and action games. Administrators can manage the game catalogue, quiz content, accounts, messages, and site settings.
 
 ## 1. How the application was developed
 
-1. **Part 2 – design and front end.** The Gridline Arcade look (dark theme, sidebar navigation, game cards) and the three games (Tic-Tac-Toe, Slide Puzzle, Quiz Challenge) were built with HTML, CSS and JavaScript, with a small Python server for the demo.
-2. **Part 3 – back end.** The pages were converted to PHP and connected to MySQL through PDO prepared statements. A shared `config.php` holds the database connection, session/cookie setup and helper functions; `layout.php` holds the page header, sidebar and footer so every page looks the same.
-3. **Database design.** The original 4 tables were extended to 10. Every table has the three required audit columns (`id`, `created_at`, `created_by`) and tables are linked with foreign keys.
-4. **Every table is used by a web page** (see the table in section 3), so nothing is stored that cannot be seen or managed from the GUI.
-5. **Security basics.** Passwords are hashed with `password_hash()` (bcrypt), all SQL uses prepared statements, output is escaped with `htmlspecialchars()`, every form carries a CSRF token, and login attempts are rate-limited.
-
-### How the Part 3 requirements are met
-
-| Requirement | Where |
-|---|---|
-| MySQL database with correct data types | [`gridline_arcade.sql`](gridline_arcade.sql) |
-| 10 tables, including `users` and `admin_settings` | Section 2 |
-| `id`, record date/time (`created_at`), `created_by` on every record | Every table in the SQL file |
-| Every table linked to the GUI | Section 3 |
-| Session control | `config.php` – strict session mode, `HttpOnly` + `SameSite` session cookie, `session_regenerate_id()` on login/logout, idle timeout (setting `session_timeout_minutes`), role/status re-checked from the database on every request, login lockout after repeated failures |
-| Cookies | `GRIDLINE_SID` (session cookie), `remember_email` (login form option, 30 days), `last_game` (home page "Continue" shortcut, 30 days) |
-
----
+1. **Part 2 prototype.** The front end began as a 15-page HTML, CSS, and JavaScript prototype. [`part2/build_pages.py`](part2/build_pages.py) generates the HTML pages from shared templates, and [`part2/server.py`](part2/server.py) serves the standalone Python demo. The original games were Tic-Tac-Toe, Slide Puzzle, and Quiz Challenge.
+2. **Part 3 integration.** PHP pages use [`layout.php`](layout.php) for the shared header, sidebar, messages, and footer. [`config.php`](config.php) provides the PDO connection, session handling, role checks, and common helpers. PHP processes forms and uses prepared statements to read and update MySQL. Passwords are stored as hashes, and form handlers use CSRF tokens.
+3. **Arcade expansion.** JavaScript handles gameplay and submits scores to [`save-score.php`](save-score.php). Mossvale runs in [`games/mossvale/`](games/mossvale/). Iron Frontier and Last Outpost share [`combat.js`](combat.js) and a Canvas first-person renderer in [`fps-renderer.js`](fps-renderer.js). The animated layout uses [`arcade-stage.css`](arcade-stage.css) and [`arcade-motion.js`](arcade-motion.js).
+4. **Account saves.** [`game-platform.js`](game-platform.js) keeps browser checkpoints and syncs signed-in saves through [`progress.php`](progress.php). Save revisions prevent a stale tab from overwriting a newer checkpoint. A unique run token prevents a retried result submission from recording the same score twice.
 
 ## 2. Database structure
 
-Database name: **`gridline_arcade`** (MySQL / MariaDB, InnoDB, `utf8mb4`).
+[`gridline_arcade.sql`](gridline_arcade.sql) creates the `gridline_arcade` database in MySQL or MariaDB using InnoDB and `utf8mb4`. All 12 tables have an auto-incrementing `id` primary key, a `created_at` timestamp, and a `created_by` field.
 
-Audit columns on **every** table: `id` INT AUTO_INCREMENT PRIMARY KEY · `created_at` TIMESTAMP (default `CURRENT_TIMESTAMP`) · `created_by` VARCHAR(50) (username of the creator, `guest` for visitors, `system` for seed data).
+| Table | Data and relationships |
+| --- | --- |
+| `users` | Unique username and email, password hash, account role and status, bio, and last login. |
+| `admin_settings` | Site configuration stored under unique setting keys, including registration, quiz length, and session timeout. |
+| `games` | Unique URL-friendly slug, title, category, page URL, display order, and active status. |
+| `scores` | Score, player, and game. `user_id` references `users` and `game_id` references `games`. |
+| `question_categories` | Unique category name and optional description for the quiz bank. |
+| `questions` | Question text, four answer options, and the correct option index. An optional `category_id` references `question_categories`. |
+| `password_resets` | User, unique SHA-256 token hash, and expiration time. `user_id` references `users`. |
+| `contact_messages` | Sender name, email, message, and read status. An optional `user_id` references `users`. |
+| `login_logs` | Registration, login, logout, and timeout events with request details. An optional `user_id` references `users`. |
+| `favorites` | Links a user to a game. The user and game pair is unique. |
+| `game_progress` | Stores one JSON checkpoint per user and game. The `revision` field tracks successive saves. |
+| `game_run_results` | Records a completed run. The combination of user, game, and run token is unique. |
 
-| # | Table | Purpose | Main columns (besides the audit columns) |
-|---|---|---|---|
-| 1 | `users` | Player and admin accounts (common table) | `username` VARCHAR(50) UNIQUE, `email` VARCHAR(190) UNIQUE, `password_hash` VARCHAR(255), `role` ENUM(user, admin), `status` ENUM(active, suspended), `bio` VARCHAR(500), `last_login_at` DATETIME |
-| 2 | `admin_settings` | Site-wide settings edited by the admin (common table) | `setting_key` VARCHAR(60) UNIQUE, `setting_value` VARCHAR(255), `description` VARCHAR(255), `updated_at` TIMESTAMP |
-| 3 | `games` | Game catalogue shown on Home and Game library | `slug` VARCHAR(20) UNIQUE, `title`, `category`, `symbol`, `theme`, `page_url`, `description`, `is_active` TINYINT(1), `sort_order` INT |
-| 4 | `scores` | One row per finished game | `user_id` → users, `game_id` → games, `score` INT |
-| 5 | `question_categories` | Quiz topics | `name` VARCHAR(60) UNIQUE, `description` |
-| 6 | `questions` | Quiz question bank | `category_id` → question_categories (nullable), `question` VARCHAR(500), `option_a`–`option_d` VARCHAR(255), `correct_index` TINYINT |
-| 7 | `password_resets` | Password-reset tokens (stored as SHA-256 hash) | `user_id` → users, `token_hash` CHAR(64) UNIQUE, `expires_at` DATETIME |
-| 8 | `contact_messages` | Messages from the About & contact form | `user_id` → users (nullable), `name`, `email`, `message` TEXT, `status` ENUM(new, read) |
-| 9 | `login_logs` | Audit trail of sessions and security events | `user_id` → users (nullable), `email_attempted`, `event` ENUM(register, login_success, login_failed, logout, session_timeout), `ip_address`, `user_agent` |
-| 10 | `favorites` | Games a player has starred | `user_id` → users, `game_id` → games, UNIQUE(user_id, game_id) |
+A user and a game can each have multiple scores. The favourites table links many users to many games. Deleting a user removes their scores, favourites, reset tokens, checkpoints, and completed-run records. Login logs and contact messages are retained with their user reference cleared. Deleting a quiz category leaves its questions available without a category.
 
-### Relationships
+## 3. Webpage structure
 
-```mermaid
-erDiagram
-    users ||--o{ scores : "plays"
-    games ||--o{ scores : "is scored in"
-    users ||--o{ favorites : "stars"
-    games ||--o{ favorites : "is starred"
-    users ||--o{ password_resets : "requests"
-    users ||--o{ login_logs : "generates"
-    users ||--o{ contact_messages : "sends"
-    question_categories ||--o{ questions : "groups"
-    admin_settings {
-        string setting_key
-        string setting_value
-    }
-```
+| Area | Pages | Access and purpose |
+| --- | --- | --- |
+| Home and catalogue | [`index.php`](index.php), [`games.php`](games.php) | Browse games and return to the last played title. Signed-in players can mark favourites. |
+| Classic games | [`tictactoe.php`](tictactoe.php), [`puzzle.php`](puzzle.php), [`quiz.php`](quiz.php) | Play Tic-Tac-Toe, Slide Puzzle, and Quiz Challenge. The quiz reads its questions from MySQL. |
+| Additional arcade games | [`memory.php`](memory.php), [`snake.php`](snake.php), [`guess.php`](guess.php), [`reaction.php`](reaction.php), [`hangman.php`](hangman.php), [`rps.php`](rps.php) | Play Memory Match, Snake, Number Guess, Reaction Test, Hangman, and Rock Paper Scissors. |
+| Adventure and action | [`mossvale.php`](mossvale.php), [`iron-frontier.php`](iron-frontier.php), [`last-outpost.php`](last-outpost.php) | Play Mossvale: The Hollow Below, Iron Frontier’s five missions, and Last Outpost’s ten waves. Account saves require sign-in. |
+| Account access | [`register.php`](register.php), [`login.php`](login.php), [`forgot-password.php`](forgot-password.php), [`reset-password.php`](reset-password.php) | Register, sign in, or complete the local demo password reset. |
+| Player profile and history | [`profile.php`](profile.php), [`edit-profile.php`](edit-profile.php), [`history.php`](history.php) | Signed-in players can view stats, favourites, and play history, or edit their profile. |
+| Leaderboard | [`leaderboard.php`](leaderboard.php) | Browse rankings and filter by game. |
+| About and contact | [`about.php`](about.php) | Read about the project and submit a contact message. |
+| Administration | [`admin.php`](admin.php) | Admin-only dashboard for settings, games, quiz categories and questions, users, messages, and login logs. |
 
-Deleting a user removes their scores, favourites and reset tokens (`ON DELETE CASCADE`); their log and contact rows are kept (`ON DELETE SET NULL`). Deleting a category keeps its questions without a category.
-
----
-
-## 3. Structure of the web pages
-
-All pages share `layout.php` (header, sidebar, flash messages, footer) and `style.css`.
-
-| Page | Access | What it does | Tables used |
-|---|---|---|---|
-| `index.php` | Public | Home page, welcome banner, game cards, "Continue playing" cookie shortcut | `games`, `admin_settings` |
-| `games.php` | Public (favourites need login) | Game library with ★ favourite button | `games`, `favorites` |
-| `favorite.php` | Login | Adds/removes a favourite, then returns to the library | `favorites`, `games` |
-| `tictactoe.php`, `puzzle.php` | Public (scores saved when logged in) | Browser games (logic in `games.js`) | – (scores saved through `save-score.php`) |
-| `quiz.php` | Public | Quiz round, optional category filter, round size from settings | `questions`, `question_categories`, `admin_settings` |
-| `save-score.php` | Login (AJAX/JSON) | Validates and stores a finished game's score | `scores`, `games` |
-| `leaderboard.php` | Public | Top players, optionally filtered per game | `scores`, `users`, `games`, `admin_settings` |
-| `history.php` | Login | The player's last 50 games | `scores`, `games` |
-| `register.php` | Public | Create an account (can be closed by the admin) | `users`, `login_logs`, `admin_settings` |
-| `login.php` | Public | Log in, "remember my email" cookie, lockout after repeated failures | `users`, `login_logs`, `admin_settings` |
-| `logout.php` | Login (POST) | Ends the session and logs the event | `login_logs` |
-| `forgot-password.php`, `reset-password.php` | Public | Password reset (demo shows the link on screen instead of e-mailing it) | `password_resets`, `users` |
-| `profile.php` | Login | Stats, favourite games, session info and recent login activity | `users`, `scores`, `favorites`, `login_logs`, `admin_settings` |
-| `edit-profile.php` | Login | Change username and bio | `users` |
-| `about.php` | Public | Project info and contact form (messages are stored) | `contact_messages` |
-| `admin.php` | Admin only | Tabs: Overview, Settings, Games, Categories, Questions, Users, Messages, Login logs | all 10 tables |
-
-Supporting files: `config.php` (connection, sessions, cookies, helpers), `layout.php` (shared template), `games.js` (game logic), `navigation.js` (sidebar menu), `style.css` (styling), `gridline_arcade.sql` (schema + sample data).
-
----
+The PHP pages sit beside `index.php` in the application folder. [`favorite.php`](favorite.php), [`logout.php`](logout.php), [`save-score.php`](save-score.php), and [`progress.php`](progress.php) handle actions from those pages. The [Part 2 prototype](part2/README.md) has its own generated pages under `part2/public/`.
 
 ## 4. Tools and languages
 
-| Area | Technology |
-|---|---|
-| Server-side language | PHP 8 (PDO, sessions, cookies) |
-| Database | MySQL / MariaDB (phpMyAdmin for import and management) |
-| Front end | HTML5, CSS3, JavaScript (vanilla) |
-| Local server | XAMPP (Apache + MySQL) |
-| Editor / version control | Visual Studio Code, Git and GitHub |
-| Part 2 demo only | Python 3 (`part2/server.py`) |
+| Technology | Use |
+| --- | --- |
+| HTML5 and CSS3 | Page structure, responsive layout, game cards, and animations. |
+| Vanilla JavaScript and Canvas | Gameplay, browser saves, first-person rendering, and asynchronous JSON requests. |
+| PHP 8 with PDO MySQL | Server-rendered pages, form processing, authentication, sessions, and database access. |
+| MySQL or MariaDB | Stores accounts, game data, quiz content, scores, and saves. |
+| XAMPP, Apache, and phpMyAdmin | Run PHP locally and import the database. |
+| Python 3 | Builds and serves the standalone Part 2 prototype. The Part 3 application runs on PHP. |
+| Visual Studio Code, Git, and GitHub | Editing, version control, and submission. |
 
----
+## 5. Setup and deployment
 
-## 5. Required tools and setup / deployment
+### Run locally with XAMPP on Windows
 
-### Requirements
-- XAMPP (or any Apache + PHP 7.4+ + MySQL 5.7+/MariaDB stack). PHP 8 recommended.
-- A modern web browser.
+1. Install XAMPP with PHP 8 and the PDO MySQL driver. Start **Apache** and **MySQL** in the XAMPP Control Panel.
+2. Copy the application folder into `C:\xampp\htdocs\Gridline_Arcade_Animated`. Confirm `index.php`, `config.php`, and `gridline_arcade.sql` are directly inside that folder.
+3. Open [phpMyAdmin](http://localhost/phpmyadmin/). Select **Import**, choose [`gridline_arcade.sql`](gridline_arcade.sql), and select **Go**. A fresh import creates the database and adds the 12 game entries, sample quiz questions, and demo accounts.
+4. Check `DB_HOST`, `DB_NAME`, `DB_USER`, and `DB_PASS` in [`config.php`](config.php). The local defaults are `localhost`, `gridline_arcade`, `root`, and an empty password. Update them if your XAMPP installation uses different settings.
+5. Open [Gridline Arcade](http://localhost/Gridline_Arcade_Animated/). Register or sign in, finish a game, and check **History** or **Leaderboard**. Open the game library to confirm the three adventure and action games are present.
 
-### Steps (XAMPP on Windows)
-1. Start **Apache** and **MySQL** in the XAMPP Control Panel.
-2. Copy the repository files (all the `.php` files, `games.js`, `navigation.js`, `style.css`) into `C:/xampp/htdocs/gridline-arcade/`.
-3. Open **http://localhost/phpmyadmin/**, click **Import** at the server level, choose `gridline_arcade.sql` and press **Go**. This creates the `gridline_arcade` database, the 10 tables and the sample data. It is safe to import again.
-4. Check the database settings at the top of `config.php` (defaults: host `localhost`, user `root`, empty password, database `gridline_arcade`).
-5. Open **http://localhost/gridline-arcade/index.php**. Do not open the PHP files by double-clicking them.
+The project’s seed data includes local test accounts for both player and admin roles. See the demo account comments in [`gridline_arcade.sql`](gridline_arcade.sql) for the local credentials and [`EXPANSION_GUIDE.md`](EXPANSION_GUIDE.md) for game controls and updates to an existing database.
 
-### Demo accounts
+### Deploy to a PHP host
 
-| Role | Email | Password |
-|---|---|---|
-| Player | `player@gridline.test` | `GridlineDemo!2026` |
-| Admin | `admin@gridline.test` | `GridlineAdmin!2026` |
+1. Use a host with PHP 8, PDO MySQL, HTTPS, and a MySQL or MariaDB database. Set the web entry point to the application folder containing `index.php`.
+2. Import `gridline_arcade.sql` into the hosted database. If the host preassigns the database name, update the SQL’s `CREATE DATABASE` and `USE` statements to match the host’s import instructions.
+3. Configure the four database constants using a private database account. Keep the live password out of Git and block public access to SQL dumps and development files.
+4. Remove or change the seeded demo accounts before public access. Update the password reset flow to deliver links by email. In the classroom build, the reset link appears on screen. For a public competitive leaderboard, add server-side verification of browser-submitted results.
+5. Open the HTTPS URL and check registration, login, the catalogue, scores, and account saves. GitHub hosts the submission repository. Running the full application requires a PHP and database host.
 
-Change these passwords (or delete the accounts) before putting the site on a public server.
-
-### Deploying to a web host
-1. Upload the files to the host and import `gridline_arcade.sql` into a MySQL database there.
-2. Update `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASS` in `config.php`.
-3. Serve the site over **HTTPS** – the session and remember-me cookies automatically get the `Secure` flag when HTTPS is used.
-4. Replace the on-screen password-reset link in `forgot-password.php` with an e-mail, and change the demo passwords.
-
-### Known limitations
-- Scores are submitted by the browser, so a determined user could fake them; a production site would validate gameplay on the server.
-- Password reset shows the link on the page for classroom testing instead of sending e-mail.
